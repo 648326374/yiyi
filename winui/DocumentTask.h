@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -19,6 +20,7 @@ struct DocumentPart {
     winrt::hstring text;
     bool translate{};
     bool continuation{};
+    size_t offset{};
 };
 
 struct DocumentSettings {
@@ -52,6 +54,10 @@ struct DocumentCallbacks {
 
 std::vector<DocumentPart> splitDocumentText(std::wstring_view text, size_t limit = 1000);
 winrt::hstring decodeDocumentText(std::string_view bytes, DocumentEncoding encoding, winrt::hstring& detected);
+size_t documentContextBudget(int tokens);
+std::wstring collectDocumentContext(size_t budget, bool before,
+    std::function<std::optional<winrt::hstring>()> const& next);
+void appendDocumentContext(std::wstring& prompt, size_t budget, std::wstring_view before, std::wstring_view after);
 
 class DocumentTask : public std::enable_shared_from_this<DocumentTask> {
 public:

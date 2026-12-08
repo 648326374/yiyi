@@ -1,6 +1,7 @@
 #include "TextClient.h"
 #include "../assets/resource.h"
 
+#include <winerror.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Security.Cryptography.h>
@@ -37,6 +38,8 @@ constexpr size_t maxErrorSize = 16 * 1024;
 constexpr uint32_t readSize = 16 * 1024;
 constexpr auto outputLimit = L"模型输出达到长度上限，请缩短原文后重试。";
 constexpr auto refusal = L"模型未接受此请求，请调整输入后重试。";
+constexpr auto emptyResponse = L"服务已结束请求，但没有返回可用正文。请检查服务返回详情或重试。";
+const hresult retryableTextError{HRESULT_FROM_WIN32(ERROR_RETRY)};
 
 enum class Format { Json, Sse, Ndjson };
 
@@ -71,10 +74,9 @@ bool supportsReasoning(hstring const& protocol)
     return protocol == L"openai" || protocol == L"responses";
 }
 
-[[noreturn]] void fail(hstring const& message)
+[[noreturn]] void fail(hstring const& message, hresult code = E_FAIL)
 {
-    constexpr hresult errorFail{static_cast<int32_t>(0x80004005u)}; // E_FAIL
-    throw hresult_error(errorFail, message);
+    throw hresult_error(code, message);
 }
 
 Uri serviceUri(std::wstring_view address)
@@ -340,11 +342,12 @@ hstring errorDetail(IJsonValue const& value)
 void throwHttpError(unsigned status, Provider const& provider, std::string_view body)
 {
     const auto code = std::to_wstring(status);
+    const bool timedOut = status == 408 || status == 504 || status == 524;
     std::wstring message;
     if (status == 401 || status == 403) message = L"认证失败（" + code + L"）。请检查 API Key 和模型访问权限。";
     else if (status == 404) message = L"未找到接口或模型（404）。请检查协议、地址和模型名称。";
     else if (status == 429) message = L"服务请求受限（429）。请检查额度，或稍后重试。";
-    else if (status == 408 || status == 504 || status == 524)
+    else if (timedOut)
         message = L"服务端或网关返回超时（HTTP " + code + L"）。请检查服务端的等待限制后重试。";
     else if (status >= 300 && status < 400) message = L"服务返回重定向。请直接填写最终 API 地址。";
     else message = L"服务返回 HTTP " + code + L"。";
@@ -360,7 +363,7 @@ void throwHttpError(unsigned status, Provider const& provider, std::string_view 
                 || lowered.find(L"不支持") != lowered.npos))
             message += L"\n此服务可能只支持 Responses，请将接口协议改为「OpenAI Responses」后重试。";
     }
-    fail(hstring(message));
+    fail(hstring(message), timedOut ? retryableTextError : hresult{E_FAIL});
 }
 
 class Response {
@@ -369,7 +372,7 @@ public:
 
     void receive(std::string_view bytes)
     {
-        if (m_text.size() + m_pending.size() + m_event.size() + m_eventType.size() + bytes.size() > maxResponseSize)
+        if (m_text.size() + m_responsesDoneText.size() + m_pending.size() + m_event.size() + m_eventType.size() + bytes.size() > maxResponseSize)
             fail(L"返回内容过长，已停止接收。请缩短原文后重试。");
         m_pending += bytes;
         if (m_format != Format::Json) lines();
@@ -386,6 +389,7 @@ public:
     hstring finish()
     {
         if (m_format == Format::Json) {
+            if (trim(std::string_view(m_pending)).empty()) fail(emptyResponse, retryableTextError);
             JsonObject object{nullptr};
             const auto body = to_hstring(std::string_view(m_pending));
             if (JsonObject::TryParse(body, object)) {
@@ -399,10 +403,10 @@ public:
         } else if (!m_done) {
             if (!m_pending.empty()) line(m_pending);
             if (m_format == Format::Sse) dispatchEvent();
-            if (!m_done) fail(L"服务提前结束了响应，结果可能不完整。请重试。");
+            if (!m_done) fail(L"服务提前结束了响应，结果可能不完整。请重试。", retryableTextError);
         }
         const auto text = trim(std::wstring_view(m_text));
-        if (text.empty()) fail(L"服务已结束请求，但没有返回可用正文。请检查服务返回详情或重试。");
+        if (text.empty()) fail(emptyResponse, retryableTextError);
         return hstring(text);
     }
 
@@ -524,6 +528,11 @@ private:
     {
         if (type == L"response.output_text.delta") {
             if (!m_done) append(stringField(object, L"delta"));
+        } else if (type == L"response.output_text.done" && !m_done && trim(m_text).empty()) {
+            const auto text = stringField(object, L"text");
+            if (m_text.size() + m_responsesDoneText.size() + text.size() > maxResponseSize)
+                fail(L"返回内容过长，已停止接收。请缩短原文后重试。");
+            m_responsesDoneText += text;
         } else if (type == L"response.refusal.delta" || type == L"response.refusal.done") {
             fail(refusal);
         } else if (type == L"response.completed" || type == L"response.failed" || type == L"response.incomplete") {
@@ -567,7 +576,8 @@ private:
                 }
             }
         }
-        if (!finalText.empty() && finalText != m_text) {
+        if (trim(finalText).empty() && trim(m_text).empty()) finalText = std::move(m_responsesDoneText);
+        if (!trim(finalText).empty() && finalText != m_text) {
             m_text = std::move(finalText);
             m_changed = true;
         }
@@ -580,6 +590,7 @@ private:
     std::string m_event;
     std::string m_eventType;
     std::wstring m_text;
+    std::wstring m_responsesDoneText;
     bool m_done{};
     bool m_changed{};
 };
@@ -599,7 +610,8 @@ private:
 };
 
 template <typename Operation>
-auto readWithTimeout(Operation operation, TimeSpan timeout, hstring timeoutMessage, hstring transportError)
+auto readWithTimeout(Operation operation, TimeSpan timeout, hstring timeoutMessage, hstring transportError,
+                     bool retryOnInterruption = false)
     -> IAsyncOperation<decltype(operation.GetResults())>
 {
     auto cancellation = co_await get_cancellation_token();
@@ -613,8 +625,8 @@ auto readWithTimeout(Operation operation, TimeSpan timeout, hstring timeoutMessa
         co_return co_await operation;
     } catch (hresult_error const&) {
         if (cancellation()) throw hresult_canceled();
-        if (expired->load()) fail(timeoutMessage);
-        fail(transportError);
+        if (expired->load()) fail(timeoutMessage, retryableTextError);
+        fail(transportError, retryOnInterruption ? retryableTextError : hresult{E_FAIL});
     }
 }
 
@@ -628,6 +640,11 @@ Format responseFormat(IHttpContent const& content, Provider const& provider)
     return Format::Json;
 }
 
+}
+
+bool isRetryableTextError(hresult code) noexcept
+{
+    return code == retryableTextError;
 }
 
 void validateProvider(Provider const& provider)
@@ -695,9 +712,10 @@ IAsyncOperation<hstring> sendAsync(Provider provider, hstring system, hstring in
     const auto content = response.Content();
     if (!content) {
         if (!response.IsSuccessStatusCode()) throwHttpError(status, provider, {});
-        fail(L"服务已结束请求，但没有返回可用正文。");
+        fail(emptyResponse, retryableTextError);
     }
-    const auto stream = co_await readWithTimeout(content.ReadAsInputStreamAsync(), timeout, readTimeout, interrupted);
+    const auto stream = co_await readWithTimeout(content.ReadAsInputStreamAsync(), timeout, readTimeout, interrupted,
+                                                  response.IsSuccessStatusCode());
     const Buffer scratch{readSize};
     if (!response.IsSuccessStatusCode()) {
         std::string detail;
@@ -716,7 +734,7 @@ IAsyncOperation<hstring> sendAsync(Provider provider, hstring system, hstring in
     Response output(provider, responseFormat(content, provider));
     while (!output.completed()) {
         const auto buffer = co_await readWithTimeout(stream.ReadAsync(scratch, readSize, InputStreamOptions::Partial), timeout,
-                                                     readTimeout, interrupted);
+                                                     readTimeout, interrupted, true);
         if (buffer.Length() == 0) break;
         output.receive(std::string_view(reinterpret_cast<char const*>(buffer.data()), buffer.Length()));
         if (cancellation()) throw hresult_canceled();

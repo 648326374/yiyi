@@ -53,7 +53,11 @@ def run(executable):
             subprocess.run([executable, str(source), f"http://127.0.0.1:{server.server_port}"], check=True, timeout=20)
         assert [messages[1]["content"] for _, messages, _ in requests] == ["First", "Second", "Second", "Second"]
         assert all(path == "/v1/chat/completions" and key == "Bearer private-test-secret" for path, _, key in requests)
-        assert len({messages[0]["content"] for _, messages, _ in requests}) == 1
+        prompts = [messages[0]["content"] for _, messages, _ in requests]
+        assert prompts[1:] == [prompts[1]] * 3
+        assert [json.loads(prompt.split("Reference source: ", 1)[1]) for prompt in prompts] == [
+            {"after": "Second"}, {"before": "First"}, {"before": "First"}, {"before": "First"},
+        ]
         assert "英语 into 简体中文 in a 自然 style" in requests[0][1][0]["content"]
     finally:
         release.set()

@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <iterator>
 #include <utility>
@@ -152,6 +153,22 @@ std::vector<DocumentPart> splitOfficeText(std::wstring_view text)
     }
     append(text.substr(previous));
     return result;
+}
+
+hstring officeReference(hstring const& source)
+{
+    const std::wstring_view text(source);
+    const auto paths = uncPaths(text);
+    if (paths.empty()) return source;
+    std::wstring reference;
+    size_t previous{};
+    for (const auto& [begin, end] : paths) {
+        reference += text.substr(previous, begin - previous);
+        reference += L' ';
+        previous = end;
+    }
+    reference += text.substr(previous);
+    return hstring(reference);
 }
 
 std::vector<OfficeNotice> review(OfficeDocumentNative const& doc, std::map<hstring, OfficeProgress> const& progress,
@@ -345,6 +362,7 @@ OfficeTask::Data OfficeTask::restore(std::shared_ptr<OfficeDocumentNative const>
              provider.GetNamedString(L"model", L""), {}, provider.GetNamedString(L"reasoning", L"")},
             cache.GetNamedString(L"source", L"自动检测"), target, cache.GetNamedString(L"tone", L"自然"),
         };
+        data.settings->provider.documentContextTokens = normalizeDocumentContextTokens(cache.GetNamedNumber(L"documentContextTokens", 0));
     }
     data.exportOptions.fitText = cache.GetNamedBoolean(L"fitText", true);
     data.exportOptions.minimumFont = std::clamp(cache.GetNamedNumber(L"minimumFont", 12), 6.0, 36.0);
@@ -394,6 +412,7 @@ void OfficeTask::persistLocked()
     setText(cache, L"source", m_data.settings ? settings.sourceLanguage : hstring());
     setText(cache, L"target", m_data.settings ? settings.targetLanguage : hstring());
     setText(cache, L"tone", m_data.settings ? settings.tone : hstring());
+    setNumber(cache, L"documentContextTokens", settings.provider.documentContextTokens);
     setBool(cache, L"fitText", m_data.exportOptions.fitText);
     setNumber(cache, L"minimumFont", m_data.exportOptions.minimumFont);
     setNumber(cache, L"revision", static_cast<double>(m_data.revision));
@@ -698,6 +717,7 @@ uint64_t OfficeTask::beginLocked(DocumentSettings settings)
         if (!sameProvider(m_data.settings->provider, settings.provider))
             throw hresult_invalid_argument(L"原任务的服务配置已变化。请恢复配置后继续，或清除译文以使用当前服务。");
         validateProvider(settings.provider);
+        settings.provider.documentContextTokens = m_data.settings->provider.documentContextTokens;
         m_data.settings->provider = std::move(settings.provider);
         m_data.providerResolved = true;
     }
@@ -760,6 +780,8 @@ IAsyncAction OfficeTask::run(uint64_t generation, std::optional<size_t> only, Do
     }
     const auto update = [&] { if (callbacks.changed) callbacks.changed(); };
     const auto prompt = paragraphPrompt(settings, document->kind());
+    const auto contextBudget = documentContextBudget(settings.provider.documentContextTokens);
+    const bool word = document->kind() == L"docx";
     hstring failedId;
     hstring failure;
     try {
@@ -776,10 +798,35 @@ IAsyncAction OfficeTask::run(uint64_t generation, std::optional<size_t> only, Do
             failedId = segment.id;
             update();
             std::wstring complete;
-            for (const auto& part : splitOfficeText(std::wstring_view(segment.source))) {
+            const auto parts = splitOfficeText(std::wstring_view(segment.source));
+            for (size_t partIndex = 0; partIndex < parts.size(); ++partIndex) {
+                const auto& part = parts[partIndex];
                 if (!part.translate) {
                     complete += std::wstring_view(part.text);
                     continue;
+                }
+                auto instructions = prompt;
+                if (contextBudget) {
+                    const auto surrounding = [&](bool before) {
+                        const int step = before ? -1 : 1;
+                        auto piece = static_cast<std::ptrdiff_t>(partIndex) + step;
+                        auto nearby = static_cast<std::ptrdiff_t>(index) + step;
+                        return collectDocumentContext(contextBudget, before, [&]() -> std::optional<hstring> {
+                            while (piece >= 0 && piece < static_cast<std::ptrdiff_t>(parts.size())) {
+                                const auto& candidate = parts[piece];
+                                piece += step;
+                                if (candidate.translate) return candidate.text;
+                            }
+                            if (nearby < 0 || nearby >= static_cast<std::ptrdiff_t>(items.size())) return std::nullopt;
+                            const auto& candidate = items[nearby];
+                            nearby += step;
+                            if (word && candidate.part != segment.part) return std::nullopt;
+                            return officeReference(candidate.source);
+                        });
+                    };
+                    std::wstring contextual(prompt);
+                    appendDocumentContext(contextual, contextBudget, surrounding(true), surrounding(false));
+                    instructions = hstring(contextual);
                 }
                 std::function<void(hstring const&)> preview;
                 if (callbacks.preview) {
@@ -787,7 +834,7 @@ IAsyncAction OfficeTask::run(uint64_t generation, std::optional<size_t> only, Do
                         callback(generation, index + 1, hstring(prior + std::wstring(value)));
                     };
                 }
-                auto request = translateAsync(settings.provider, prompt, part.text, std::move(preview));
+                auto request = translateAsync(settings.provider, instructions, part.text, std::move(preview));
                 bool current;
                 {
                     std::lock_guard lock(m_mutex);

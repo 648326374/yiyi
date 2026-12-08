@@ -205,13 +205,18 @@ namespace winrt::Yiyi::WinUI::implementation
 
     fire_and_forget MainWindow::ExportPdf(IInspectable const&, RoutedEventArgs const&)
     {
+        return exportPdf(true);
+    }
+
+    fire_and_forget MainWindow::exportPdf(bool confirmIncomplete)
+    {
         const auto lifetime = get_strong();
         const auto task = m_pdfTask;
-        if (!task || m_pdfExport || task->snapshot().busy) co_return;
+        if (!task || m_closed || !PdfExport().IsEnabled()) co_return;
         try {
             const auto state = task->snapshot();
-            if (state.analyzedPages < state.pageCount || state.completedBlocks < state.totalBlocks ||
-                state.scanPages > state.recognizedPages) {
+            if (confirmIncomplete && (state.analyzedPages < state.pageCount || state.completedBlocks < state.totalBlocks ||
+                state.scanPages > state.recognizedPages)) {
                 auto dialog = pdfDialog(PdfPage().XamlRoot(), L"导出当前进度", L"继续导出", L"取消");
                 dialog.Content(description(hstring(L"已完成 " + std::to_wstring(state.completedBlocks) + L" / " +
                     std::to_wstring(state.totalBlocks) + L" 个翻译项。尚未翻译及未通过排版检查的区域保留原文，并附检查清单。")));
@@ -222,7 +227,7 @@ namespace winrt::Yiyi::WinUI::implementation
             picker.SuggestedFileName(hstring(m_pdfSource.stem().native() + L"-译文"));
             check_hresult(picker.as<::IInitializeWithWindow>()->Initialize(NativeWindowHandle()));
             const auto file = co_await picker.PickSaveFileAsync();
-            if (!file || m_closed || task != m_pdfTask || task->snapshot().busy || m_pdfExport) co_return;
+            if (!file || m_closed || task != m_pdfTask || !PdfExport().IsEnabled()) co_return;
 
             PdfActivityStatus().Text(L"正在导出译文 PDF…");
             PdfProgress().Visibility(Visibility::Visible);
@@ -319,7 +324,8 @@ namespace winrt::Yiyi::WinUI::implementation
             for (const auto& value : summaries) {
                 const auto summary = value.GetObject();
                 const int page = static_cast<int>(summary.GetNamedNumber(L"number"));
-                auto reason = summary.GetNamedString(L"warning", L"");
+                auto reason = summary.GetNamedString(L"recognitionError", L"");
+                if (reason.empty()) reason = summary.GetNamedString(L"warning", L"");
                 if (reason.empty()) {
                     const auto count = static_cast<int>(summary.GetNamedNumber(L"review", 0));
                     const auto pending = static_cast<int>(summary.GetNamedNumber(L"total", 0) - summary.GetNamedNumber(L"completed", 0));
@@ -333,11 +339,21 @@ namespace winrt::Yiyi::WinUI::implementation
                 dialog.PrimaryButtonText(L"");
                 panel.Children().Append(description(L"当前没有需要校对的区域。"));
             } else {
+                if (PdfExport().IsEnabled()) {
+                    dialog.SecondaryButtonText(L"直接导出");
+                    panel.Children().Append(description(L"未完成或未通过导出检查的区域会保留原文，并列入检查清单。"));
+                }
                 items.SelectedIndex(0);
                 panel.Children().Append(items);
             }
             dialog.Content(panel);
-            if (co_await dialog.ShowAsync() != ContentDialogResult::Primary || m_closed || task != m_pdfTask) co_return;
+            const auto choice = co_await dialog.ShowAsync();
+            if (m_closed || task != m_pdfTask) co_return;
+            if (choice == ContentDialogResult::Secondary) {
+                exportPdf(false);
+                co_return;
+            }
+            if (choice != ContentDialogResult::Primary) co_return;
             const auto selected = items.SelectedIndex();
             if (selected < 0) co_return;
             const auto& issue = issues[selected];

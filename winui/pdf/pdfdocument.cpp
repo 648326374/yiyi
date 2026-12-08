@@ -748,11 +748,15 @@ bool hasText(hstring const& text)
     return std::ranges::any_of(text, [](wchar_t ch) { return !iswspace(ch); });
 }
 
+bool preservesOriginal(JsonObject const& block)
+{
+    return block.GetNamedBoolean(L"keep", false) || block.GetNamedBoolean(L"fixed", false) ||
+        block.GetNamedString(L"backgroundMode", L"") == L"original";
+}
+
 bool wantsTranslation(JsonObject const& block)
 {
-    return !block.GetNamedBoolean(L"keep", false) && !block.GetNamedBoolean(L"fixed", false) &&
-        block.GetNamedString(L"backgroundMode", L"") != L"original" &&
-        hasText(block.GetNamedString(L"translation", L""));
+    return !preservesOriginal(block) && hasText(block.GetNamedString(L"translation", L""));
 }
 
 JsonObject layoutStatus(hstring const& id, hstring const& error, bool backgroundReview = false)
@@ -1194,6 +1198,16 @@ JsonObject exportDocument(Document& doc, std::filesystem::path const& source,
     std::set<int> failedPages;
     std::wstring report = L"PDF 导出检查清单\r\n文件：" + destination.filename().native() +
         L"\r\n未通过检查的区域在导出文件中保留原文，任务中的译文未删除。\r\n\r\n";
+    const auto recordPreserved = [&](int index, hstring const& id, hstring const& reason) {
+        JsonObject issue;
+        putNumber(issue, L"page", index + 1);
+        putText(issue, L"id", id);
+        putText(issue, L"reason", reason);
+        preserved.Append(issue);
+        failedPages.insert(index);
+        report += L"第 " + std::to_wstring(index + 1) + L" 页 · " + (id.empty() ? std::wstring(L"整页") : std::wstring(id)) +
+            L"\r\n原因：" + std::wstring(reason) + L"\r\n\r\n";
+    };
     const bool preserveFailed = request.GetNamedBoolean(L"preserveFailed", false);
     constexpr int batch = 16;
     for (int first = 0; first < doc.pageCount; first += batch) {
@@ -1208,8 +1222,24 @@ JsonObject exportDocument(Document& doc, std::filesystem::path const& source,
                 const int index = first + offset;
                 const auto data = task.page(index);
                 if (data && integer(data, L"number", index) != index) fail(L"PDF 任务页码与原文件不一致。");
-                if (data && (std::ranges::any_of(pageBlocks(pageContent(data)), wantsTranslation) ||
-                     hasText(pageContent(data).GetNamedString(L"translation", L"")))) {
+                const auto content = data ? pageContent(data) : JsonObject{nullptr};
+                const auto blocks = content ? pageBlocks(content) : std::vector<JsonObject>{};
+                if (!content) {
+                    recordPreserved(index, {}, L"页面尚未解析。");
+                } else if (const auto error = data.GetNamedString(L"analysisError", L""); !error.empty()) {
+                    recordPreserved(index, {}, error);
+                } else if (data.GetNamedString(L"kind", L"") == L"scan" && blocks.empty() &&
+                    !hasText(content.GetNamedString(L"translation", L""))) {
+                    const auto recognitionError = data.GetNamedString(L"recognitionError", L"");
+                    recordPreserved(index, {}, recognitionError.empty() ? hstring(L"扫描页尚未识别。") : recognitionError);
+                }
+                for (const auto& block : blocks) {
+                    if (preservesOriginal(block) || hasText(block.GetNamedString(L"translation", L"")) ||
+                        !hasText(block.GetNamedString(L"source", L""))) continue;
+                    const auto error = block.GetNamedString(L"translationError", L"");
+                    recordPreserved(index, block.GetNamedString(L"id", L""), error.empty() ? hstring(L"尚未完成翻译。") : error);
+                }
+                if (content && (std::ranges::any_of(blocks, wantsTranslation) || hasText(content.GetNamedString(L"translation", L"")))) {
                     if (!renderer) renderer = std::make_unique<OverlayRenderer>(runtime);
                     Page page(copy, offset);
                     auto result = translatePage(copy, page, data, *renderer, patterned.contains(index), true);
@@ -1220,15 +1250,7 @@ JsonObject exportDocument(Document& doc, std::filesystem::path const& source,
                     row.Insert(L"statuses", result.statuses());
                     pageStatuses.Append(row);
                     for (const auto& item : result.placements) {
-                        if (item.error.empty()) continue;
-                        JsonObject issue;
-                        putNumber(issue, L"page", index + 1);
-                        putText(issue, L"id", item.id);
-                        putText(issue, L"reason", item.error);
-                        preserved.Append(issue);
-                        failedPages.insert(index);
-                        report += L"第 " + std::to_wstring(index + 1) + L" 页 · " + std::wstring(item.id) +
-                            L"\r\n原因：" + std::wstring(item.error) + L"\r\n\r\n";
+                        if (!item.error.empty()) recordPreserved(index, item.id, item.error);
                     }
                 }
                 reportProgress(progress, L"export", index + 1, doc.pageCount);

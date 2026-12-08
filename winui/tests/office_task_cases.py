@@ -81,7 +81,7 @@ def run(executable, fixtures, renderer_source):
     try:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
-            for filename in ("sample.docx", "long.docx"):
+            for filename in ("sample.docx", "long.docx", "sample.pptx"):
                 shutil.copyfile(fixtures / filename, directory / filename)
             write_paths_fixture(directory / "sample.docx", directory / "paths.docx")
             (directory / "broken.docx").write_bytes(b"broken")
@@ -115,7 +115,13 @@ def run(executable, fixtures, renderer_source):
         assert all(path == "/v1/chat/completions" and key == "Bearer synthetic-key" for path, _, key in received)
         assert all("英语 to 简体中文 in a 自然 style" in messages[0]["content"] for _, messages, _ in received[:2])
         assert all(len(messages[1]["content"].encode("utf-16-le")) // 2 <= 1000 for _, messages, _ in received)
-        assert all("mock-host" not in messages[1]["content"] for _, messages, _ in received)
+        assert all("mock-host" not in message["content"] for _, messages, _ in received for message in messages)
+        assert all("Reference source: " not in messages[0]["content"] for _, messages, _ in received[:2])
+        references = [json.loads(messages[0]["content"].split("Reference source: ", 1)[1])
+                      for _, messages, _ in received if "Reference source: " in messages[0]["content"]]
+        assert any(context.get("before", "").startswith("Use this path:") for context in references)
+        slide = next(messages for _, messages, _ in received if messages[1]["content"] == "Next steps")
+        assert "Project overview" in json.loads(slide[0]["content"].split("Reference source: ", 1)[1])["before"]
     finally:
         release.set()
         server.shutdown()

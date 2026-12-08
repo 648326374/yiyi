@@ -30,6 +30,8 @@ def cases(executable):
     }
     first_response = sse({"delta": "完"}, "response.output_text.delta")
     last_response = sse({"response": completed_response}, "response.completed")
+    done_text = sse({"text": RESULT}, "response.output_text.done")
+    empty_completion = sse({"response": {"status": "completed", "output": []}}, "response.completed")
     chat_result = sse({"choices": [{"delta": {"content": RESULT}, "finish_reason": "stop"}]})
     ollama_result = b"\n".join([
         json_bytes({"message": {"content": "完"}, "done": False}),
@@ -40,6 +42,8 @@ def cases(executable):
             {"error": None, "choices": [{"message": {"content": RESULT}, "finish_reason": "stop"}]})),
         "sse": ("text/event-stream", chat_result),
         "responses": ("text/event-stream", first_response + last_response),
+        "responses-done": ("text/event-stream", done_text + empty_completion),
+        "responses-empty": ("text/event-stream", empty_completion),
         "response-json": ("application/json", json_bytes(completed_response)),
         "ollama": ("application/x-ndjson", ollama_result),
         "ollama-json": ("application/json", ollama_result),
@@ -49,7 +53,8 @@ def cases(executable):
             "content": {"parts": [{"thought": True, "text": "internal reasoning"}, {"text": RESULT}]},
             "finishReason": "STOP",
         }]})),
-        "incomplete": ("text/event-stream", first_response + b"data: [DONE]\n\n"),
+        "incomplete": ("text/event-stream", first_response + done_text + b"data: [DONE]\n\n"),
+        "empty-json": ("application/json", b""),
         "large": ("application/json", json_bytes({"choices": [{"message": {"content": "x" * (2 * 1024 * 1024)}}]})),
         "401": ("application/json", json_bytes({"error": {"message": "invalid " + KEY}})),
         "vision-error": ("application/json", json_bytes({"error": {"message": "invalid data:image/png;base64," + PNG[:35]}})),
@@ -141,6 +146,8 @@ def cases(executable):
         events = run("responses", "responses", path="")
         assert "preview 完\n" in events and f"preview {RESULT}" in events, events
         assert requests[-1][2]["reasoning"] == {"effort": "medium"} and requests[-1][2]["store"] is False
+        run("responses", "responses-done")
+        run("responses", "responses-empty", 3, "没有返回可用正文")
         run("responses", "response-json")
         run("ollama", "ollama", path="/api/chat")
         assert requests[-1][2]["think"] is False and requests[-1][2]["options"]["num_predict"] == 4096
@@ -169,6 +176,7 @@ def cases(executable):
         error = run("openai", "vision-error", 3, "数据已隐藏", mode="vision")
         assert PNG[:35] not in error
         run("responses", "incomplete", 3, "提前结束")
+        run("openai", "empty-json", 3, "没有返回可用正文")
         run("openai", "large", 3, "返回内容过长")
         run("openai", "401", 3, "已隐藏")
         run("responses", "reasoning", 3, "跟随服务")

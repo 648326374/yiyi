@@ -3,11 +3,12 @@
 #include "DocumentTask.h"
 #include "pdf/pdftaskstore.h"
 
+#include <optional>
 #include <winrt/Windows.Data.Json.h>
 
 namespace yiyi {
 
-enum class PdfTaskState { Empty, Ready, Analyzing, Recognizing, Translating, Resetting, Paused, Failed, Completed };
+enum class PdfTaskState { Empty, Ready, Analyzing, Recognizing, Translating, RetryingBlock, Resetting, Paused, Failed, Completed };
 
 struct PdfTaskSnapshot {
     std::filesystem::path path;
@@ -80,6 +81,11 @@ private:
     using Action = winrt::Windows::Foundation::IAsyncAction;
     using AsyncInfo = winrt::Windows::Foundation::IAsyncInfo;
 
+    struct BlockRetry {
+        int page;
+        winrt::hstring id;
+    };
+
     void requireIdleLocked(bool allowReset = false) const;
     int pageCountLocked() const;
     void checkPageLocked(int page) const;
@@ -95,7 +101,8 @@ private:
     Action analyzeRange(uint64_t generation, int first, int last, PdfTaskCallbacks callbacks);
     Action beginTranslation(DocumentSettings settings, int page, bool replace, PdfTaskCallbacks callbacks,
                             winrt::hstring blockId = {});
-    Action translateRange(uint64_t generation, DocumentSettings settings, PdfTaskCallbacks callbacks);
+    Action translateRange(uint64_t generation, DocumentSettings settings, PdfTaskCallbacks callbacks,
+                          std::optional<BlockRetry> blockRetry = {});
     Action beginRecognition(int first, int last, Provider vision, int pixels, bool force, PdfTaskCallbacks callbacks);
     Action recognize(uint64_t generation, int page, Provider vision, int pixels, PdfTaskCallbacks callbacks);
 

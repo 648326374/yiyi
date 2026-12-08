@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cwctype>
+#include <iterator>
 #include <regex>
 #include <set>
 #include <vector>
@@ -59,6 +60,26 @@ std::vector<std::wstring> numericTokens(std::wstring_view source, bool pageRefer
     }
     std::sort(tokens.begin(), tokens.end());
     return tokens;
+}
+
+bool sameNumbers(std::wstring_view source, std::wstring_view result, bool pageReferences)
+{
+    const auto original = numericTokens(source, pageReferences);
+    auto translated = numericTokens(result, pageReferences);
+    if (original == translated) return true;
+    if (pageReferences || translated.size() <= original.size()) return false;
+
+    // A spelled-out zero in prose may be translated as 0. Count only extra unsigned zeros.
+    const auto additional = translated.size() - original.size();
+    const auto [first, last] = std::equal_range(translated.begin(), translated.end(), std::wstring_view(L"0"));
+    if (static_cast<size_t>(last - first) < additional) return false;
+    translated.erase(first, first + additional);
+    if (translated != original) return false;
+
+    static const std::wregex zero(LR"(\bzero\b)", std::regex_constants::icase);
+    const std::wstring text(source);
+    return static_cast<size_t>(std::distance(std::wsregex_iterator(text.begin(), text.end(), zero),
+        std::wsregex_iterator{})) >= additional;
 }
 
 std::wstring_view trim(std::wstring_view value)
@@ -208,7 +229,7 @@ hstring pdfLayoutIssue(JsonObject const& block, hstring const& translation)
         return L"代码中的标识符、常量或语法发生变化，请核对；仅允许翻译注释。";
     const auto role = block.GetNamedString(L"role", L"");
     if (!block.GetNamedBoolean(L"numbersConfirmed", false) && (role == L"cell" || role == L"index") &&
-        numericTokens(source, role == L"index") != numericTokens(result, role == L"index"))
+        !sameNumbers(source, result, role == L"index"))
         return L"译文数字与原文不一致，请核对后确认。";
     return {};
 }

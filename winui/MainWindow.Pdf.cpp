@@ -224,7 +224,8 @@ namespace winrt::Yiyi::WinUI::implementation
         if (m_pdfCrop) return true;
         if (!m_pdfTask) return false;
         const auto state = m_pdfTask->snapshot().state;
-        return state == ::yiyi::PdfTaskState::Translating || state == ::yiyi::PdfTaskState::Recognizing;
+        return state == ::yiyi::PdfTaskState::Translating || state == ::yiyi::PdfTaskState::RetryingBlock ||
+            state == ::yiyi::PdfTaskState::Recognizing;
     }
 
     void MainWindow::showPdfError(hstring const& error)

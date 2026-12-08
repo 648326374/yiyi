@@ -198,7 +198,7 @@ JsonObject PdfTaskStore::summary(int number, JsonObject const& page)
     JsonObject result;
     putCount(result, L"number", number);
     for (const auto key : {L"width", L"height", L"warning", L"notice", L"kind", L"baseLayoutHash",
-                          L"analyzed", L"analysisError", L"extractionVersion"}) {
+                          L"analyzed", L"analysisError", L"recognitionError", L"extractionVersion"}) {
         if (page.HasKey(key)) result.Insert(key, page.Lookup(key));
     }
     const bool scan = page.GetNamedString(L"kind", L"") == L"scan" || page.HasKey(L"scan");

@@ -64,11 +64,13 @@ void checkSettings(std::filesystem::path const& directory, std::filesystem::path
         && imported.model == L"测试=a" && imported.reasoningEffort == L"high", "Legacy Qt escapes were decoded incorrectly");
     check(imported.dictionaryMode == L"detailed" && settings.providers.back().dictionaryMode == L"brief",
         "Legacy dictionary mode did not migrate or default to brief");
+    check(imported.documentContextTokens == 0, "Legacy service should use its existing segmentation");
     check(hasDpapiSample ? imported.apiKey == L"fake-key-é" : imported.apiKey.empty(), "Legacy credential was not decoded");
     check(settings.unreadableCredentials.size() == 1 && settings.unreadableCredentials.at(L"broken") == L"dpapi:AAECAwQ="
         && settings.providers.back().apiKey.empty(), "Unreadable credential discarded other provider data");
 
     settings.providers.front().apiKey = L"synthetic-native-credential-é";
+    settings.providers.front().documentContextTokens = 256'000;
     settings.mode = L"translation";
     settings.visionProviderId = L"something";
     yiyi::saveSettings(directory, settings);
@@ -77,6 +79,8 @@ void checkSettings(std::filesystem::path const& directory, std::filesystem::path
         && settings.providers.front().apiKey == L"synthetic-native-credential-é" && settings.providers.front().dictionaryMode == L"detailed",
         "Native settings did not take precedence or failed DPAPI round-trip");
     check(settings.unreadableCredentials.at(L"broken") == L"dpapi:AAECAwQ=", "Save discarded unreadable encrypted credential");
+    check(settings.providers.front().documentContextTokens == 256'000 && settings.providers.back().documentContextTokens == 0,
+        "Document context tier was not saved per service");
     check(readFile(directory / L"settings.json").find("synthetic-native-credential") == std::string::npos, "Saved plaintext credential");
 
     settings.tone = L"自然";

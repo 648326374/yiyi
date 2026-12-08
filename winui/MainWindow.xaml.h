@@ -124,6 +124,7 @@ namespace winrt::Yiyi::WinUI::implementation
         ::yiyi::PdfTaskCallbacks pdfCallbacks();
         ::yiyi::Provider pdfProvider(hstring const& id) const;
         ::yiyi::DocumentSettings pdfSettings() const;
+        fire_and_forget exportPdf(bool confirmIncomplete);
         fire_and_forget runPdfOperation(Windows::Foundation::IAsyncAction operation, bool refreshPreview);
         void setPdfReading(bool reading);
         int pdfPageCount() const;

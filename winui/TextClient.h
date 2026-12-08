@@ -7,6 +7,16 @@
 
 namespace yiyi {
 
+inline constexpr int documentContextOptions[] = {0, 32'000, 64'000, 128'000, 256'000, 512'000, 1'000'000};
+
+constexpr int normalizeDocumentContextTokens(double value)
+{
+    for (const int option : documentContextOptions) {
+        if (option == value) return option;
+    }
+    return 0;
+}
+
 struct Provider {
     winrt::hstring id;
     winrt::hstring name;
@@ -16,9 +26,11 @@ struct Provider {
     winrt::hstring apiKey;
     winrt::hstring reasoningEffort;
     winrt::hstring dictionaryMode{L"brief"};
+    int documentContextTokens{};
 };
 
 void validateProvider(Provider const& provider);
+bool isRetryableTextError(winrt::hresult code) noexcept;
 
 // Preview is cumulative and runs on a background thread.
 winrt::Windows::Foundation::IAsyncOperation<winrt::hstring> translateAsync(

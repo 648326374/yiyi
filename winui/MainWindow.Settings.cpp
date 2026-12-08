@@ -55,6 +55,8 @@ namespace winrt::Yiyi::WinUI::implementation
         constexpr wchar_t const* reasoningLabels[] = {
             L"跟随服务（默认）", L"关闭思考 · none", L"低 · low", L"中 · medium", L"高 · high", L"很高 · xhigh", L"最高 · max"
         };
+        constexpr wchar_t const* documentContextLabels[] = {L"分段（默认）", L"32K", L"64K", L"128K", L"256K", L"512K", L"1M"};
+        static_assert(std::size(documentContextLabels) == std::size(::yiyi::documentContextOptions));
 
         template <size_t N>
         int indexOf(std::wstring_view const (&values)[N], hstring const& value)
@@ -173,6 +175,7 @@ namespace winrt::Yiyi::WinUI::implementation
         ToggleButton revealKey;
         ComboBox reasoning;
         ComboBox dictionary;
+        ComboBox documentContext;
         StackPanel reasoningOptions;
         TextBlock endpointHint;
         TextBlock reasoningHint;
@@ -200,6 +203,7 @@ namespace winrt::Yiyi::WinUI::implementation
             AutomationProperties::SetAutomationId(address, L"ServiceAddress");
             AutomationProperties::SetAutomationId(model, L"ServiceModel");
             AutomationProperties::SetAutomationId(key, L"ServiceKey");
+            AutomationProperties::SetAutomationId(documentContext, L"ServiceDocumentContext");
 
             preset.Header(box_value(L"快速选择"));
             preset.PlaceholderText(L"选择预设会替换以下服务信息");
@@ -236,7 +240,12 @@ namespace winrt::Yiyi::WinUI::implementation
             dictionary.Items().Append(box_value(L"简明词条（默认）"));
             dictionary.Items().Append(box_value(L"完整词条"));
             dictionary.SelectedIndex(original.dictionaryMode == L"detailed" ? 1 : 0);
-            for (auto const& combo : {preset, protocol, reasoning, dictionary}) {
+            documentContext.Header(box_value(L"文档上下文"));
+            for (const auto item : documentContextLabels) documentContext.Items().Append(box_value(item));
+            const auto& contextOptions = ::yiyi::documentContextOptions;
+            const auto contextTokens = ::yiyi::normalizeDocumentContextTokens(original.documentContextTokens);
+            documentContext.SelectedIndex(static_cast<int>(std::ranges::find(contextOptions, contextTokens) - std::begin(contextOptions)));
+            for (auto const& combo : {preset, protocol, reasoning, dictionary, documentContext}) {
                 combo.Style(style(L"YiyiSelect"));
                 combo.HorizontalAlignment(HorizontalAlignment::Stretch);
             }
@@ -272,6 +281,8 @@ namespace winrt::Yiyi::WinUI::implementation
             fields.Children().Append(clearKey);
             fields.Children().Append(model);
             fields.Children().Append(reasoningOptions);
+            fields.Children().Append(documentContext);
+            fields.Children().Append(label(L"按模型支持的 token 窗口选择。档位越高，可参考越多的前后原文。", L"YiyiCaption"));
             fields.Children().Append(dictionary);
             fields.Children().Append(dictionaryHint);
             fields.Children().Append(label(L"连接测试会发送简短文本。识图测试会发送随机文字图片。", L"YiyiCaption"));
@@ -322,6 +333,7 @@ namespace winrt::Yiyi::WinUI::implementation
             clearKey.IsChecked(box_value(hasStoredKey).as<IReference<bool>>());
             reasoning.SelectedIndex(0);
             dictionary.SelectedIndex(0);
+            documentContext.SelectedIndex(0);
             status.IsOpen(false);
             updateHints();
         }
@@ -347,6 +359,7 @@ namespace winrt::Yiyi::WinUI::implementation
             provider.reasoningEffort = protocol.SelectedIndex() <= 1
                 ? hstring(reasoningValues[std::clamp(reasoning.SelectedIndex(), 0, 6)]) : hstring{};
             provider.dictionaryMode = dictionary.SelectedIndex() == 1 ? L"detailed" : L"brief";
+            provider.documentContextTokens = ::yiyi::documentContextOptions[std::max(0, documentContext.SelectedIndex())];
             if (provider.name.empty()) throw hresult_invalid_argument(L"请填写服务名称。");
             ::yiyi::validateProvider(provider);
             return provider;
@@ -364,7 +377,7 @@ namespace winrt::Yiyi::WinUI::implementation
             testing = running;
             for (auto const& field : {preset.as<Control>(), protocol.as<Control>(), name.as<Control>(),
                  address.as<Control>(), model.as<Control>(), key.as<Control>(), clearKey.as<Control>(),
-                 revealKey.as<Control>(), reasoning.as<Control>(), dictionary.as<Control>()})
+                 revealKey.as<Control>(), reasoning.as<Control>(), dictionary.as<Control>(), documentContext.as<Control>()})
                 field.IsEnabled(!running);
             dialog.IsPrimaryButtonEnabled(!running);
             textTest.Content(box_value(running ? L"取消测试" : L"测试连接"));

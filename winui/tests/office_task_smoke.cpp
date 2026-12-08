@@ -118,16 +118,22 @@ void cacheAndTranslation(std::filesystem::path const& directory, winrt::hstring 
     state = reopened->snapshot();
     check(state.completed == 0 && !state.settings && !state.hasUnexportedResult && !state.draftDirty, "Task reset did not clear saved progress");
 
-    task->load(directory / L"long.docx");
-    task->start(settings).get();
+    auto contextSettings = settings;
+    contextSettings.provider.documentContextTokens = 64'000;
+    const auto longFile = directory / L"long.docx";
+    task->load(longFile);
+    task->start(contextSettings).get();
     state = task->snapshot();
     check(state.completed > 0 && state.completed == state.document->segments().size(), "Long Office paragraph did not complete");
+    reopened->load(longFile);
+    const auto savedContext = reopened->snapshot().settings;
+    check(savedContext && savedContext->provider.documentContextTokens == 64'000, "Office cache lost its context tier");
 
     task->load(directory / L"paths.docx");
     preview = task->renderPreview(renderer);
     check(std::filesystem::file_size(preview->original()) > 0 && preview->translation().empty(),
         "Untranslated document did not show a source-only preview");
-    task->start(settings).get();
+    task->start(contextSettings).get();
     state = task->snapshot();
     check(!preview->matches(state), "New translations did not invalidate an earlier preview");
     const std::array<std::wstring_view, 4> expectedPaths{
@@ -156,6 +162,11 @@ void cacheAndTranslation(std::filesystem::path const& directory, winrt::hstring 
     for (const auto& issue : task->issues())
         warned = warned || (issue.id == pathSegment && std::wstring_view(issue.message).find(L"共享盘路径") != std::wstring_view::npos);
     check(warned, "A changed path in an existing translation did not get a review notice");
+
+    task->load(directory / L"sample.pptx");
+    task->start(contextSettings).get();
+    state = task->snapshot();
+    check(state.completed > 0 && state.completed == state.document->segments().size(), "PPT context task did not complete");
 }
 
 }

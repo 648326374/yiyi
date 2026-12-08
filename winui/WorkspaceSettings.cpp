@@ -95,6 +95,7 @@ void loadProviders(WorkspaceSettings& settings, JsonArray const& providers)
         provider.model = object.GetNamedString(L"model");
         provider.reasoningEffort = object.GetNamedString(L"reasoningEffort", L"");
         provider.dictionaryMode = object.GetNamedString(L"dictionaryMode", L"brief") == L"detailed" ? L"detailed" : L"brief";
+        provider.documentContextTokens = normalizeDocumentContextTokens(object.GetNamedNumber(L"documentContextTokens", 0));
         auto const secret = object.GetNamedString(L"secret", L"");
         try {
             provider.apiKey = revealCredential(secret);
@@ -118,6 +119,7 @@ JsonObject writeProvider(Provider const& provider, winrt::hstring const& previou
     object.Insert(L"secret", JsonValue::CreateStringValue(secret));
     object.Insert(L"reasoningEffort", JsonValue::CreateStringValue(provider.reasoningEffort));
     object.Insert(L"dictionaryMode", JsonValue::CreateStringValue(provider.dictionaryMode == L"detailed" ? L"detailed" : L"brief"));
+    object.Insert(L"documentContextTokens", JsonValue::CreateNumberValue(normalizeDocumentContextTokens(provider.documentContextTokens)));
     return object;
 }
 

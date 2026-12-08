@@ -1,5 +1,7 @@
 #include "DocumentTask.h"
 
+#include <winrt/Windows.Data.Json.h>
+
 #include <chrono>
 #include <condition_variable>
 #include <fstream>
@@ -57,10 +59,48 @@ void encodingAndSplits()
     std::wstring reconstructed;
     for (auto const& part : parts) {
         reconstructed += std::wstring_view(part.text);
-        if (part.translate) check(part.text.size() <= 16, "Oversized chunk");
+        if (part.translate) {
+            check(part.text.size() <= 16, "Oversized chunk");
+            check(std::wstring_view(mixed).substr(part.offset, part.text.size()) == std::wstring_view(part.text),
+                  "Source offset does not locate the target chunk");
+        }
     }
     check(reconstructed == mixed && parts.size() == 4 && parts[1].text.size() == 15
         && parts[2].text == L"🎋y!" && parts[2].continuation, "Surrogate, literal indentation or continuation lost");
+}
+
+void contextBudgets()
+{
+    using winrt::Windows::Data::Json::JsonObject;
+    constexpr std::wstring_view marker = L"Reference source: ";
+    const auto context = [&](std::wstring_view prompt) {
+        const auto start = prompt.find(marker);
+        check(start != prompt.npos, "Missing reference excerpts");
+        return JsonObject::Parse(winrt::hstring(prompt.substr(start + marker.size())));
+    };
+    const std::wstring before(1'000'000, L'b');
+    const std::wstring after(1'000'000, L'a');
+    size_t previous = 0;
+    for (const int tokens : yiyi::documentContextOptions) {
+        std::wstring prompt = L"Instructions";
+        const auto budget = yiyi::documentContextBudget(tokens);
+        yiyi::appendDocumentContext(prompt, budget, before, after);
+        if (tokens == 0) {
+            check(prompt == L"Instructions", "Default request added a reference window");
+            continue;
+        }
+        const auto references = context(prompt);
+        check(budget > previous && budget < static_cast<size_t>(tokens), "Invalid context tier or missing translation reserve");
+        check(references.GetNamedString(L"before").size() == budget / 2 &&
+            references.GetNamedString(L"after").size() == budget - budget / 2, "Reference excerpts exceeded or wasted the context budget");
+        previous = budget;
+    }
+    std::wstring prompt;
+    yiyi::appendDocumentContext(prompt, 4, L"text🎋", L"");
+    check(context(prompt).GetNamedString(L"before") == L"🎋", "Remaining budget was not reused or split a surrogate pair");
+    prompt.clear();
+    yiyi::appendDocumentContext(prompt, 3, L"", L"🎋text");
+    check(prompt.empty(), "A surrogate pair was included without room for it");
 }
 
 void workflow(std::filesystem::path const& source, winrt::hstring const& server)
@@ -76,6 +116,7 @@ void workflow(std::filesystem::path const& source, winrt::hstring const& server)
 
     yiyi::DocumentSettings settings;
     settings.provider = {L"test", L"Model", L"openai", server, L"test-model", L"private-test-secret"};
+    settings.provider.documentContextTokens = 32'000;
     settings.sourceLanguage = L"英语";
     document->start(settings).get();
     state = document->snapshot();
@@ -130,6 +171,7 @@ int wmain(int argc, wchar_t const* argv[])
     try {
         winrt::init_apartment();
         encodingAndSplits();
+        contextBudgets();
         workflow(argv[1], argv[2]);
         std::cout << "TXT encoding, splitting, pause, resume and export passed.\n";
         return 0;
