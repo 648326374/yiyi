@@ -184,6 +184,7 @@ int wmain(int argc, wchar_t** argv)
         if (!task->snapshot().error.empty()) throw std::runtime_error(to_string(task->snapshot().error));
         require(task->snapshot().analyzedPages == 2, "both pages should be analyzed");
         require(task->snapshot().totalBlocks == 2, "both text blocks should be available");
+        require(!block(*task, 0).GetNamedBoolean(L"protected", false), "Rounded panel was mistaken for intersecting graphics");
 
         DocumentSettings settings;
         settings.provider.id = L"fixture";
@@ -267,6 +268,20 @@ int wmain(int argc, wchar_t** argv)
         require(task->issueSummaries().Size() == 1, "current preview issue was missing");
 
         task->editBlock(0, id, L"第一页");
+        const auto current = task->page(0);
+        const auto legacyPanel = JsonObject::Parse(current.Stringify());
+        legacyPanel.Insert(L"extractionVersion", JsonValue::CreateNumberValue(15));
+        const auto legacyBlock = legacyPanel.GetNamedArray(L"blocks").GetObjectAt(0);
+        legacyBlock.Insert(L"protected", JsonValue::CreateBooleanValue(true));
+        legacyBlock.Insert(L"layoutError", JsonValue::CreateStringValue(L"文字穿过图形边界"));
+        require(task->replacePageStructure(0, current, legacyPanel), "Could not seed the legacy rounded-panel fixture");
+        JsonArray panelStatuses{nullptr};
+        renderPdfTranslationAsync(source, info, task->page(0), 0, 640,
+            [&](JsonArray const& statuses) { panelStatuses = statuses; }).get();
+        require(panelStatuses && panelStatuses.Size() == 1 && panelStatuses.GetObjectAt(0).GetNamedBoolean(L"fits", false),
+            "Saved translation behind a rounded panel was not rendered");
+        require(task->recordPreviewStatuses(0, panelStatuses, task->page(0)) &&
+            block(*task, 0).GetNamedString(L"layoutError", L"").empty(), "Preview did not clear the old protection warning");
         const auto output = source.parent_path() / L"完整译稿.pdf";
         const auto fullExport = exportPdfAsync(source, task->databasePath(), output, false).get();
         if (!fullExport.GetNamedBoolean(L"saved", false))

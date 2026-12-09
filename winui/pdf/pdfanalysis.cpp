@@ -158,6 +158,12 @@ struct Graphic {
     int type{};
     std::optional<Color> fill;
     std::vector<Rule> rules;
+    std::optional<Rect> roundedInterior;
+
+    bool containsBackground(Rect const& text) const
+    {
+        return roundedInterior.value_or(box.padded(.5, .5)).contains(text);
+    }
 };
 
 struct Artwork {
@@ -376,7 +382,7 @@ Artwork artwork(JsonObject const& raw, Rect const& page)
         if (type == 3) info.largestImage = std::max(info.largestImage, box.intersected(page).area());
         if (type == 3 || !full) info.visibleArtwork = true;
         Graphic graphic{box, integer(item, L"id"), type, color(item.GetNamedArray(L"fillColor", nullptr)),
-                        readRules(item.GetNamedArray(L"rules", nullptr))};
+                        readRules(item.GetNamedArray(L"rules", nullptr)), rect(item.GetNamedArray(L"roundedInterior", nullptr))};
         if (type == 2 && graphic.rules.empty()) {
             if (box.height() <= 3 && box.width() >= 10) graphic.rules.push_back({true, box.cy(), box.left, box.right});
             else if (box.width() <= 3 && box.height() >= 10) graphic.rules.push_back({false, box.cx(), box.top, box.bottom});
@@ -387,7 +393,7 @@ Artwork artwork(JsonObject const& raw, Rect const& page)
             && item.GetNamedBoolean(L"strokeOnly", true)) {
             // Row and column strokes constrain text only where ink was painted.
             for (const auto& rule : graphic.rules)
-                info.graphics.push_back({rule.bounds(), graphic.object, type, {}, {}});
+                info.graphics.push_back({rule.bounds(), graphic.object, type, {}, {}, {}});
         } else if (!full) {
             info.graphics.push_back(std::move(graphic));
         }
@@ -860,7 +866,7 @@ std::vector<Line> buildLines(std::vector<Glyph> values, Artwork const& art, std:
             double panelArea = page.area();
             for (const auto* candidate : backgrounds) {
                 const auto area = candidate->box.area();
-                if (candidate->object < glyph.object && area < panelArea && candidate->box.padded(.5, .5).contains(glyph.box)) {
+                if (candidate->object < glyph.object && area < panelArea && candidate->containsBackground(glyph.box)) {
                     panel = candidate->object;
                     panelArea = area;
                 }
@@ -998,12 +1004,16 @@ std::vector<Graphic> backgrounds(Artwork& art, std::vector<Line> const& lines)
         for (const auto& line : lines) {
             if (!item.box.intersects(line.box)) continue;
             touches = true;
-            if (!item.box.padded(.5, .5).contains(line.box) || (!line.objects.empty() && *line.objects.begin() < item.object)) {
+            if (!item.containsBackground(line.box) || (!line.objects.empty() && *line.objects.begin() < item.object)) {
                 behind = false;
                 break;
             }
         }
-        if (touches && behind) result.push_back(item);
+        if (touches && behind) {
+            auto panel = item;
+            panel.box = item.roundedInterior.value_or(item.box);
+            result.push_back(std::move(panel));
+        }
     }
     std::set<int> panelIds;
     for (const auto& panel : result) panelIds.insert(panel.object);
@@ -1793,6 +1803,36 @@ JsonObject analyzePageInput(JsonObject const& raw, int pageNumber)
     if (graphics.rasterBackground)
         put(result, L"notice", L"本页含渐变图形，将以图像保留背景；译文仍可搜索，原生矢量不再保留。");
     return result;
+}
+
+void restoreRoundedPanelText(JsonObject const& raw, std::span<JsonObject const> blocks, double width, double height)
+{
+    const auto art = artwork(raw, Rect::fromSize(0, 0, width, height));
+    for (const auto& block : blocks) {
+        if (!block.GetNamedBoolean(L"protected", false) || block.GetNamedBoolean(L"keep", false) ||
+            block.GetNamedBoolean(L"fixed", false) || block.GetNamedString(L"translation", L"").empty()) continue;
+        const auto source = rect(block.GetNamedArray(L"rect", nullptr));
+        const auto region = rect(block.GetNamedArray(L"region", nullptr));
+        const auto objects = block.GetNamedArray(L"objects", nullptr);
+        if (!source || source->empty() || !region || region->empty() || !objects || !objects.Size()) continue;
+
+        const Graphic* panel = nullptr;
+        for (const auto& candidate : art.backgroundCandidates) {
+            if (candidate.roundedInterior && candidate.roundedInterior->contains(*source) &&
+                std::ranges::all_of(objects, [&](auto const& item) { return item.GetNumber() > candidate.object; }) &&
+                (!panel || candidate.box.area() < panel->box.area())) panel = &candidate;
+        }
+        if (!panel) continue;
+        const auto fitted = region->intersected(*panel->roundedInterior);
+        if (fitted.empty()) continue;
+        const auto occupied = source->united(fitted);
+        if (std::ranges::any_of(art.graphics, [&](auto const& item) {
+            return item.object != panel->object && item.box.intersects(occupied);
+        })) continue;
+
+        block.Remove(L"protected");
+        block.Insert(L"region", jsonRect(fitted));
+    }
 }
 
 void linkPageTableHeaders(JsonObject const& previous, JsonObject const& current)

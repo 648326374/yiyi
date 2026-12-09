@@ -460,6 +460,55 @@ std::vector<PageObject> pageObjects(Page& page)
     return objects;
 }
 
+using RoundedPath = std::array<std::array<double, 2>, 17>;
+
+JsonArray roundedInterior(RoundedPath const& points)
+{
+    const auto [left, right] = std::ranges::minmax_element(points, {}, [](auto const& point) { return point[0]; });
+    const auto [top, bottom] = std::ranges::minmax_element(points, {}, [](auto const& point) { return point[1]; });
+    double x0 = (*left)[0], x1 = (*right)[0], y0 = (*top)[1], y1 = (*bottom)[1];
+    std::array<bool, 4> edges{};
+    std::array<bool, 4> vertical{};
+    for (size_t i = 0; i < 16; i += 4) {
+        const auto [x, y] = points[i];
+        const auto [u, v] = points[i + 1];
+        int side = -1;
+        if (x == u && y != v) {
+            if (x == (*left)[0]) side = 0;
+            else if (x == (*right)[0]) side = 1;
+        } else if (y == v && x != u) {
+            if (y == (*top)[1]) side = 2;
+            else if (y == (*bottom)[1]) side = 3;
+        }
+        if (side < 0 || edges[side]) return nullptr;
+        edges[side] = true;
+        vertical[i / 4] = side < 2;
+        if (side < 2) {
+            y0 = std::max(y0, std::min(y, v));
+            y1 = std::min(y1, std::max(y, v));
+        } else {
+            x0 = std::max(x0, std::min(x, u));
+            x1 = std::min(x1, std::max(x, u));
+        }
+    }
+    if (x0 >= x1 || y0 >= y1) return nullptr;
+
+    // A cubic stays inside the bounds of its endpoints and controls. Keep the usable
+    // interior outside every corner and require the controls to stay within the corner.
+    for (size_t i = 1; i < 16; i += 4) {
+        if (vertical[i / 4] == vertical[(i / 4 + 1) % vertical.size()]) return nullptr;
+        const auto [leftEdge, rightEdge] = std::minmax(points[i][0], points[i + 3][0]);
+        const auto [topEdge, bottomEdge] = std::minmax(points[i][1], points[i + 3][1]);
+        if (leftEdge == rightEdge || topEdge == bottomEdge ||
+            (leftEdge < x1 && rightEdge > x0 && topEdge < y1 && bottomEdge > y0)) return nullptr;
+        for (size_t control = i + 1; control < i + 3; ++control) {
+            const auto [x, y] = points[control];
+            if (x < leftEdge || x > rightEdge || y < topEdge || y > bottomEdge) return nullptr;
+        }
+    }
+    return numbers({x0, y0, x1 - x0, y1 - y0});
+}
+
 void describePath(Page& page, PageObject const& item, JsonObject const& node, JsonArray const& rules)
 {
     auto& api = page.api;
@@ -472,6 +521,8 @@ void describePath(Page& page, PageObject const& item, JsonObject const& node, Js
     const auto transform = item.inherited.compose(matrix);
     const int count = api.FPDFPath_CountSegments(object);
     JsonArray pathRules;
+    RoundedPath points{};
+    bool rounded = count == static_cast<int>(points.size());
     std::set<double> xs, ys;
     double startX{}, startY{}, previousX{}, previousY{};
     bool orthogonal = count >= 4 && count <= 5;
@@ -490,6 +541,12 @@ void describePath(Page& page, PageObject const& item, JsonObject const& node, Js
         if (!segment || !api.FPDFPathSegment_GetPoint(segment, &sx, &sy) || !std::isfinite(sx) || !std::isfinite(sy)) return;
         const auto [x, y] = transform.point(sx, sy);
         const auto type = api.FPDFPathSegment_GetType(segment);
+        const bool closes = api.FPDFPathSegment_GetClose(segment);
+        if (rounded) {
+            const int expected = i == 0 ? FPDF_SEGMENT_MOVETO : i % 4 == 1 ? FPDF_SEGMENT_LINETO : FPDF_SEGMENT_BEZIERTO;
+            rounded = type == expected && closes == (i == count - 1) && std::isfinite(x) && std::isfinite(y);
+            points[i] = {x, page.height - y};
+        }
         if (type == FPDF_SEGMENT_MOVETO) {
             startX = x;
             startY = y;
@@ -507,7 +564,7 @@ void describePath(Page& page, PageObject const& item, JsonObject const& node, Js
         }
         previousX = x;
         previousY = y;
-        if (api.FPDFPathSegment_GetClose(segment)) {
+        if (closes) {
             if (type != FPDF_SEGMENT_BEZIERTO) edge(startX, startY);
             closed = i == count - 1;
             previousX = startX;
@@ -516,9 +573,12 @@ void describePath(Page& page, PageObject const& item, JsonObject const& node, Js
     }
     if (pathRules.Size()) node.Insert(L"rules", pathRules);
     unsigned r{}, g{}, b{}, alpha{};
-    if (fill != FPDF_FILLMODE_NONE && orthogonal && closed && xs.size() == 2 && ys.size() == 2 &&
-        api.FPDFPageObj_GetFillColor(object, &r, &g, &b, &alpha) && alpha == 255)
+    if (fill == FPDF_FILLMODE_NONE || !api.FPDFPageObj_GetFillColor(object, &r, &g, &b, &alpha) || alpha != 255) return;
+    const auto interior = rounded && points.front() == points.back() ? roundedInterior(points) : JsonArray{nullptr};
+    if ((orthogonal && closed && xs.size() == 2 && ys.size() == 2) || interior) {
         node.Insert(L"fillColor", numbers({double(r), double(g), double(b)}));
+        if (interior) node.Insert(L"roundedInterior", interior);
+    }
 }
 
 JsonArray describeObjects(Page& page, std::vector<PageObject> const& source, JsonArray const& rules)
@@ -991,6 +1051,16 @@ PageTranslation translatePage(Document& doc, Page& page, JsonObject const& data,
         result.placements.push_back({scanData, {}, {}, L"旧版文字草稿需要重新识别文字区域。", false});
         return result;
     }
+    std::vector<PageObject> source;
+    if (!raster && integer(data, L"extractionVersion", 0) < nativePdfExtractionVersion &&
+        std::ranges::any_of(blocks, [](auto const& block) {
+            return wantsTranslation(block) && block.GetNamedBoolean(L"protected", false);
+        })) {
+        source = pageObjects(page);
+        JsonObject raw;
+        raw.Insert(L"objects", describeObjects(page, source, JsonArray{}));
+        restoreRoundedPanelText(raw, blocks, page.width, page.height);
+    }
     std::vector<int> position(blocks.size(), -1);
     std::set<size_t> fitted;
     const auto add = [&](size_t i, hstring const& text) {
@@ -1024,7 +1094,7 @@ PageTranslation translatePage(Document& doc, Page& page, JsonObject const& data,
     }
 
     if (fitted.empty()) return result;
-    const auto source = pageObjects(page);
+    if (source.empty()) source = pageObjects(page);
     std::set<int> removed;
     if (!raster) {
         for (const auto i : fitted)

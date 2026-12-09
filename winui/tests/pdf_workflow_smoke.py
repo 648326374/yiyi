@@ -22,7 +22,10 @@ def make_pdf(path):
         b"/Resources << /Font << /F1 7 0 R >> >> >>",
         b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [8 0 R] >>",
         b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
-        stream(b"BT /F1 16 Tf 24 190 Td (First page) Tj ET"),
+        stream(b"q 0.93 0.93 0.93 rg 0.70 0.70 0.70 RG "
+               b"18 210 m 282 210 l 285 210 288 207 288 204 c 288 161 l 288 158 285 155 282 155 c "
+               b"18 155 l 15 155 12 158 12 161 c 12 204 l 12 207 15 210 18 210 c h B Q "
+               b"BT /F1 16 Tf 24 190 Td (First page) Tj ET"),
         stream(b"BT /F1 16 Tf 24 190 Td (Second page) Tj ET"),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         b"<< /Type /Annot /Subtype /Link /Rect [24 32 70 50] /Dest [4 0 R /Fit] /P 3 0 R >>",

@@ -3,6 +3,7 @@
 #include <winrt/Windows.Foundation.Collections.h>
 
 #include <algorithm>
+#include <array>
 #include <initializer_list>
 #include <iostream>
 #include <stdexcept>
@@ -171,6 +172,31 @@ void sourceFeatures()
     check(std::wstring_view(id).starts_with(L"p3-b"), "Block ID has no physical page prefix");
 }
 
+void roundedPanelProtection()
+{
+    Input input;
+    const auto panel = input.objects.GetObjectAt(input.addObject(2, numbers({40, 40, 350, 220})));
+    panel.Insert(L"fillColor", numbers({238, 238, 238}));
+    panel.Insert(L"roundedInterior", numbers({46, 46, 338, 208}));
+    input.addText(L"First unobstructed label", 58, 84);
+    input.addText(L"Second label meets an image", 58, 132);
+    input.addObject(3, numbers({80, 116, 50, 18}));
+    input.addText(L"Near the rounded corner", 41, 51);
+    const auto page = input.analyze();
+    const std::array saved{block(page, L"unobstructed"), block(page, L"meets an image"), block(page, L"rounded corner")};
+    for (const auto& candidate : saved) {
+        const auto area = candidate.GetNamedArray(L"rect");
+        candidate.Insert(L"region", area);
+        candidate.Insert(L"protected", JsonValue::CreateBooleanValue(true));
+        candidate.Insert(L"keep", JsonValue::CreateBooleanValue(false));
+        text(candidate, L"translation", L"示例译文");
+    }
+    yiyi::pdf::restoreRoundedPanelText(input.raw, saved, 600, 800);
+    check(!saved[0].GetNamedBoolean(L"protected", false), "An unobstructed old translation was still blocked");
+    check(saved[1].GetNamedBoolean(L"protected") && saved[2].GetNamedBoolean(L"protected"),
+        "Text overlapping another graphic or the rounded edge was released");
+}
+
 void tables()
 {
     Input ruled;
@@ -230,6 +256,7 @@ int main()
         init_apartment();
         flowingText();
         sourceFeatures();
+        roundedPanelProtection();
         tables();
         guards();
         std::cout << "PDF text paragraphs, columns, fixed text, ruled/inferred tables and protection passed.\n";
